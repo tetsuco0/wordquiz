@@ -278,6 +278,8 @@ h1 {
   color: #e74c3c;
 }
 </style>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
 </head>
 <body>
 
@@ -385,19 +387,94 @@ h1 {
     {ja:"別れる",translations:["berpisah"],display:"berpisah"},
   ];
 
-  // --- Mastery tracking (localStorage) ---
+  // --- Firebase ---
+  let firebaseDb = null;
+  let currentUserId = null;
+  const USERID_KEY = 'wordtest_userId';
+
+  function initFirebase() {
+    try {
+      firebase.initializeApp({ databaseURL: "https://wordquiz-c1099-default-rtdb.firebaseio.com/" });
+      firebaseDb = firebase.database();
+    } catch (e) {
+      console.warn('Firebase init failed:', e);
+    }
+  }
+
+  // --- Mastery tracking ---
   const STORAGE_KEY = 'wordtest_mastered';
+  // key format: "wordIndex:direction" e.g. "0:ja2id", "0:id2ja"
   function loadMastered() {
     try { return new Set(JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')); }
     catch { return new Set(); }
   }
   function saveMastered(set) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([...set]));
+    if (firebaseDb && currentUserId) {
+      const data = {};
+      set.forEach(key => { data[key] = true; });
+      firebaseDb.ref('users/' + currentUserId + '/mastered').set(data);
+    }
   }
   function clearMastered() {
     localStorage.removeItem(STORAGE_KEY);
+    if (firebaseDb && currentUserId) {
+      firebaseDb.ref('users/' + currentUserId + '/mastered').remove();
+    }
   }
-  // key format: "wordIndex:direction" e.g. "0:ja2id", "0:id2ja"
+
+  async function syncFromFirebase() {
+    if (!firebaseDb || !currentUserId) return;
+    try {
+      const snapshot = await firebaseDb.ref('users/' + currentUserId + '/mastered').once('value');
+      const firebaseData = snapshot.val() || {};
+      const localSet = loadMastered();
+      Object.keys(firebaseData).forEach(key => localSet.add(key));
+      saveMastered(localSet);
+    } catch (e) {
+      console.warn('Firebase sync failed:', e);
+    }
+  }
+
+  function showUserIdScreen() {
+    if (keyHandler) {
+      document.removeEventListener('keydown', keyHandler);
+      keyHandler = null;
+    }
+    app.innerHTML = `
+      <h1>単語テスト</h1>
+      <div class="card" style="text-align:center">
+        <p style="font-size:1.1rem;margin-bottom:16px">ユーザーIDを入力してください</p>
+        <p style="font-size:0.85rem;color:#999;margin-bottom:16px">デバイス間でデータを同期するために使用します</p>
+        <input type="text" id="userid-input" placeholder="例: taro123"
+          style="width:80%;padding:12px;font-size:1.1rem;border:2px solid #dde1e6;border-radius:8px;text-align:center;outline:none">
+        <div id="userid-error" style="color:#e74c3c;font-size:0.85rem;margin-top:8px;min-height:1.2em"></div>
+        <button class="next-btn" id="userid-btn" style="margin-top:12px;padding:14px 48px;font-size:1.1rem">決定</button>
+      </div>
+    `;
+    const input = document.getElementById('userid-input');
+    const btn = document.getElementById('userid-btn');
+    const errorEl = document.getElementById('userid-error');
+
+    async function submitId() {
+      const id = input.value.trim();
+      if (!id) { errorEl.textContent = 'IDを入力してください'; return; }
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+        errorEl.textContent = '英数字、ハイフン、アンダースコアのみ使用できます';
+        return;
+      }
+      currentUserId = id;
+      localStorage.setItem(USERID_KEY, id);
+      btn.disabled = true;
+      btn.textContent = '同期中...';
+      await syncFromFirebase();
+      showStart();
+    }
+
+    btn.addEventListener('click', submitId);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitId(); });
+    input.focus();
+  }
 
   // --- Shuffle utility ---
   function shuffle(arr) {
@@ -453,6 +530,10 @@ h1 {
     app.innerHTML = `
       <h1>単語テスト</h1>
       <div class="card" style="text-align:center">
+        <div style="font-size:0.85rem;color:#888;margin-bottom:12px">
+          ユーザー: <strong>${escHtml(currentUserId || '')}</strong>
+          <button id="change-user-btn" style="margin-left:8px;background:none;border:none;color:#3498db;cursor:pointer;font-size:0.85rem;text-decoration:underline">変更</button>
+        </div>
         <p style="font-size:0.9rem;color:#666;margin-bottom:12px">
           習得: ${masteredCount} / ${total}（残り ${remaining} 問）
         </p>
@@ -490,6 +571,15 @@ h1 {
       resetBtn.addEventListener('click', () => {
         clearMastered();
         showStart();
+      });
+    }
+
+    const changeUserBtn = document.getElementById('change-user-btn');
+    if (changeUserBtn) {
+      changeUserBtn.addEventListener('click', () => {
+        localStorage.removeItem(USERID_KEY);
+        currentUserId = null;
+        showUserIdScreen();
       });
     }
   }
@@ -714,7 +804,15 @@ h1 {
   }
 
   // --- Start ---
-  showStart();
+  initFirebase();
+  const savedUserId = localStorage.getItem(USERID_KEY);
+  if (savedUserId) {
+    currentUserId = savedUserId;
+    app.innerHTML = '<h1>単語テスト</h1><div class="card" style="text-align:center"><p style="color:#999">同期中...</p></div>';
+    syncFromFirebase().then(() => showStart());
+  } else {
+    showUserIdScreen();
+  }
 })();
 </script>
 </body>
